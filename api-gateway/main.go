@@ -6,8 +6,11 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"go.opentelemetry.io/contrib/instrumentation/google.golang.org/grpc/otelgrpc"
+	"go.opentelemetry.io/contrib/instrumentation/net/http/otelhttp"
 	"io"
 	"log"
+	"mini-chess/proto/telemetry"
 	"net"
 	"net/http"
 	"os"
@@ -22,6 +25,7 @@ import (
 	pb "mini-chess/proto/pb"
 
 	"google.golang.org/grpc"
+	"google.golang.org/grpc/balancer/roundrobin"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/credentials/insecure"
 	"google.golang.org/grpc/status"
@@ -107,6 +111,7 @@ type GatewayStatus struct {
 }
 
 func main() {
+	defer telemetry.Init("api-gateway")()
 	port := strings.TrimSpace(os.Getenv("PORT"))
 	if port == "" {
 		port = defaultPort
@@ -143,6 +148,7 @@ func main() {
 
 	usersConnection, err := grpc.NewClient(
 		usersAddress,
+		grpc.WithStatsHandler(otelgrpc.NewClientHandler()),
 		grpc.WithTransportCredentials(insecure.NewCredentials()),
 	)
 	if err != nil {
@@ -167,7 +173,9 @@ func main() {
 	for index, address := range addresses {
 		connection, err := grpc.NewClient(
 			address,
+			grpc.WithStatsHandler(otelgrpc.NewClientHandler()),
 			grpc.WithTransportCredentials(insecure.NewCredentials()),
+			grpc.WithDefaultServiceConfig(`{"loadBalancingConfig":[{"`+roundrobin.Name+`":{}}]}`),
 		)
 		if err != nil {
 			for _, backend := range gateway.backends {
@@ -210,8 +218,14 @@ func main() {
 	mux.HandleFunc("GET /api/usuarios/{id}", gateway.handleGetUser)
 
 	server := &http.Server{
-		Addr:              ":" + port,
-		Handler:           withCORS(mux),
+		Addr: ":" + port,
+		Handler: otelhttp.NewHandler(withCORS(mux), "gateway", otelhttp.WithSpanNameFormatter(func(_ string, r *http.Request) string {
+			_, route := mux.Handler(r)
+			if route == "" {
+				return "HTTP unmatched"
+			}
+			return route
+		})),
 		ReadHeaderTimeout: 5 * time.Second,
 		ReadTimeout:       10 * time.Second,
 		WriteTimeout:      10 * time.Second,
