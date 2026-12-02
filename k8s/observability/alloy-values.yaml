@@ -1,0 +1,61 @@
+# Chart: grafana/alloy 1.16.0
+crds:
+  create: false
+rbac:
+  create: false
+serviceAccount:
+  name: alloy
+controller:
+  type: deployment
+  replicas: 1
+alloy:
+  resources:
+    requests:
+      cpu: 50m
+      memory: 96Mi
+    limits:
+      memory: 256Mi
+  configMap:
+    content: |-
+      discovery.kubernetes "mini_chess" {
+        role = "pod"
+        namespaces {
+          names = ["mini-chess"]
+        }
+      }
+
+      discovery.relabel "mini_chess" {
+        targets = discovery.kubernetes.mini_chess.targets
+
+        rule {
+          source_labels = ["__meta_kubernetes_pod_container_name"]
+          regex         = "game-service|users-service|events-consumer"
+          action        = "keep"
+        }
+
+        rule {
+          source_labels = ["__meta_kubernetes_namespace"]
+          target_label  = "namespace"
+        }
+
+        rule {
+          source_labels = ["__meta_kubernetes_pod_name"]
+          target_label  = "pod"
+        }
+
+        rule {
+          source_labels = ["__meta_kubernetes_pod_container_name"]
+          target_label  = "service_name"
+        }
+      }
+
+      loki.source.kubernetes "mini_chess" {
+        targets    = discovery.relabel.mini_chess.output
+        forward_to = [loki.write.local.receiver]
+      }
+
+      loki.write "local" {
+        endpoint {
+          url = "http://loki.observability.svc.cluster.local:3100/loki/api/v1/push"
+        }
+      }

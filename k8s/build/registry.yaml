@@ -1,0 +1,67 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: image-registry
+  namespace: mini-chess
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app: image-registry
+  template:
+    metadata:
+      labels:
+        app: image-registry
+        sidecar.istio.io/inject: "false"
+    spec:
+      automountServiceAccountToken: false
+      containers:
+        - name: registry
+          image: registry:3
+          ports:
+            - containerPort: 5000
+          readinessProbe:
+            httpGet:
+              path: /v2/
+              port: 5000
+          resources:
+            requests:
+              cpu: 50m
+              memory: 64Mi
+            limits:
+              memory: 256Mi
+          volumeMounts:
+            - name: images
+              mountPath: /var/lib/registry
+      volumes:
+        - name: images
+          persistentVolumeClaim:
+            claimName: image-registry
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: image-registry
+  namespace: mini-chess
+spec:
+  accessModes: [ReadWriteOnce]
+  resources:
+    requests:
+      storage: 2Gi
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: image-registry
+  namespace: mini-chess
+spec:
+  type: NodePort
+  selector:
+    app: image-registry
+  ports:
+    - name: http
+      port: 5000
+      targetPort: 5000
+      nodePort: 30500

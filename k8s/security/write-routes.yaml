@@ -1,0 +1,118 @@
+apiVersion: networking.istio.io/v1
+kind: VirtualService
+metadata:
+  name: nginx-gateway
+  namespace: mini-chess
+spec:
+  hosts:
+    - nginx-gateway.mini-chess.svc.cluster.local
+  http:
+    - name: sin-reintentos
+      match:
+        - method:
+            exact: POST
+      retries:
+        attempts: 0
+      route:
+        - destination:
+            host: nginx-gateway.mini-chess.svc.cluster.local
+    - name: predeterminada
+      route:
+        - destination:
+            host: nginx-gateway.mini-chess.svc.cluster.local
+---
+apiVersion: networking.istio.io/v1
+kind: VirtualService
+metadata:
+  name: api-gateway
+  namespace: mini-chess
+spec:
+  hosts:
+    - api-gateway.mini-chess.svc.cluster.local
+  http:
+    - name: sin-reintentos
+      match:
+        - method:
+            exact: POST
+      retries:
+        attempts: 0
+      route:
+        - destination:
+            host: api-gateway.mini-chess.svc.cluster.local
+    - name: predeterminada
+      route:
+        - destination:
+            host: api-gateway.mini-chess.svc.cluster.local
+---
+apiVersion: networking.istio.io/v1
+kind: VirtualService
+metadata:
+  name: game-service
+  namespace: mini-chess
+spec:
+  hosts:
+    - game-service.mini-chess.svc.cluster.local
+  http:
+    - name: sin-reintentos
+      match:
+        - uri:
+            exact: /pb.GameService/MakeMove
+        - uri:
+            exact: /pb.GameService/ResetGame
+      retries:
+        attempts: 0
+      route:
+        - destination:
+            host: game-service.mini-chess.svc.cluster.local
+    - name: predeterminada
+      route:
+        - destination:
+            host: game-service.mini-chess.svc.cluster.local
+---
+apiVersion: networking.istio.io/v1
+kind: VirtualService
+metadata:
+  name: game-service-headless
+  namespace: mini-chess
+spec:
+  hosts:
+    - game-service-headless.mini-chess.svc.cluster.local
+  http:
+    - name: sin-reintentos
+      match:
+        - uri:
+            exact: /pb.GameService/MakeMove
+        - uri:
+            exact: /pb.GameService/ResetGame
+      retries:
+        attempts: 0
+      route:
+        - destination:
+            host: game-service-headless.mini-chess.svc.cluster.local
+    - name: predeterminada
+      route:
+        - destination:
+            host: game-service-headless.mini-chess.svc.cluster.local
+---
+apiVersion: networking.istio.io/v1
+kind: VirtualService
+metadata:
+  name: users-service
+  namespace: mini-chess
+spec:
+  hosts:
+    - users-service.mini-chess.svc.cluster.local
+  http:
+    - name: sin-reintentos
+      match:
+        - uri:
+            exact: /pb.UserService/RegisterUser
+      retries:
+        attempts: 0
+      route:
+        - destination:
+            host: users-service.mini-chess.svc.cluster.local
+    - name: predeterminada
+      route:
+        - destination:
+            host: users-service.mini-chess.svc.cluster.local

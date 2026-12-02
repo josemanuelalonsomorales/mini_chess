@@ -1,0 +1,39 @@
+# Chart: grafana-community/grafana 14.7.0
+persistence:
+  enabled: true
+  size: 1Gi
+deploymentStrategy:
+  type: Recreate
+testFramework:
+  enabled: false
+resources:
+  requests:
+    cpu: 100m
+    memory: 128Mi
+  limits:
+    memory: 512Mi
+datasources:
+  loki.yaml:
+    apiVersion: 1
+    datasources:
+      - name: Loki
+        uid: mini-chess-loki
+        type: loki
+        access: proxy
+        url: http://loki.observability.svc.cluster.local:3100
+        isDefault: true
+        editable: false
+
+  prometheus.yaml:
+    apiVersion: 1
+    datasources:
+      - name: Prometheus
+        uid: mini-chess-prometheus
+        type: prometheus
+        access: proxy
+        url: http://prometheus-server.observability.svc.cluster.local
+        editable: false
+
+rbac:
+  create: false
+

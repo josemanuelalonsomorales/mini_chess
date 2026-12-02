@@ -1,0 +1,30 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: events-consumer
+spec:
+  replicas: 3
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: events-consumer
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: events-consumer
+    spec:
+      automountServiceAccountToken: false
+      containers:
+        - name: events-consumer
+          image: 127.0.0.1:30500/mini-chess/events-consumer:phase9-kafka1
+          imagePullPolicy: Always
+          env:
+            - name: OTEL_EXPORTER_OTLP_ENDPOINT
+              value: http://jaeger.observability.svc.cluster.local:4317
+            - name: KAFKA_BROKERS
+              value: "kafka:9092"
+          resources:
+            requests:
+              cpu: 50m
+              memory: 32Mi
+            limits:
+              memory: 128Mi
