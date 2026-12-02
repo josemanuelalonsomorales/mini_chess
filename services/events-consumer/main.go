@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"log"
+	"mini-chess/proto/telemetry"
 	"os"
 	"os/signal"
 	"strings"
@@ -10,6 +11,7 @@ import (
 )
 
 func main() {
+	defer telemetry.Init("events-consumer")()
 	brokersEnv := strings.TrimSpace(os.Getenv("KAFKA_BROKERS"))
 
 	if brokersEnv == "" {

@@ -1,4 +1,3 @@
-
 package main
 
 import (
@@ -6,7 +5,9 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"go.opentelemetry.io/contrib/instrumentation/google.golang.org/grpc/otelgrpc"
 	"log"
+	"mini-chess/proto/telemetry"
 	"net"
 	"os"
 	"os/signal"
@@ -52,6 +53,7 @@ type claims struct {
 }
 
 func main() {
+	defer telemetry.Init("users-service")()
 	if err := run(); err != nil {
 		log.Fatalf("Users Service terminó con error: %v", err)
 	}
@@ -78,7 +80,7 @@ func run() error {
 	publisher := newKafkaPublisher()
 	defer publisher.close()
 
-	grpcServer := grpc.NewServer()
+	grpcServer := grpc.NewServer(grpc.StatsHandler(otelgrpc.NewServerHandler()))
 	pb.RegisterUserServiceServer(grpcServer, &usersServer{
 		db:        db,
 		jwtSecret: []byte(secret),
@@ -188,8 +190,9 @@ func (s *usersServer) RegisterUser(
 	}
 
 	var user pb.User
-	err = s.db.QueryRowContext(ctx, `
-		INSERT INTO users (username, email, password_hash)
+	dbCtx, dbSpan := telemetry.Database(ctx, "INSERT users")
+	err = s.db.QueryRowContext(dbCtx, `
+ INSERT INTO users (username, email, password_hash)
 		VALUES ($1, $2, $3)
 		RETURNING id, username, rating
 	`, username, email, string(hash)).Scan(
@@ -197,6 +200,7 @@ func (s *usersServer) RegisterUser(
 		&user.Username,
 		&user.Rating,
 	)
+	dbSpan.End()
 
 	if err != nil {
 		var pgErr *pq.Error
@@ -211,8 +215,8 @@ func (s *usersServer) RegisterUser(
 		return nil, status.Error(codes.Internal, "no se pudo registrar el usuario")
 	}
 
-	s.publisher.publishUserRegistered(user.Id, user.Username)
-	
+	s.publisher.publishUserRegistered(ctx, user.Id, user.Username)
+
 	return &pb.RegisterUserResponse{User: &user}, nil
 }
 
@@ -234,8 +238,9 @@ func (s *usersServer) LoginUser(
 	var user pb.User
 	var passwordHash string
 
-	err := s.db.QueryRowContext(ctx, `
-		SELECT id, username, rating, password_hash
+	dbCtx, dbSpan := telemetry.Database(ctx, "SELECT users")
+	err := s.db.QueryRowContext(dbCtx, `
+ SELECT id, username, rating, password_hash
 		FROM users
 		WHERE LOWER(username) = LOWER($1)
 		   OR LOWER(email) = LOWER($1)
@@ -245,6 +250,7 @@ func (s *usersServer) LoginUser(
 		&user.Rating,
 		&passwordHash,
 	)
+	dbSpan.End()
 
 	if err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
@@ -284,10 +290,10 @@ func (s *usersServer) LoginUser(
 	}
 
 	return &pb.LoginUserResponse{
-		User:              &user,
-		AccessToken:       accessToken,
-		TokenType:         "Bearer",
-		ExpiresInSeconds:  int64(tokenExpiration.Seconds()),
+		User:             &user,
+		AccessToken:      accessToken,
+		TokenType:        "Bearer",
+		ExpiresInSeconds: int64(tokenExpiration.Seconds()),
 	}, nil
 }
 
@@ -300,8 +306,9 @@ func (s *usersServer) GetUser(
 	}
 
 	var user pb.User
-	err := s.db.QueryRowContext(ctx, `
-		SELECT id, username, rating
+	dbCtx, dbSpan := telemetry.Database(ctx, "SELECT users")
+	err := s.db.QueryRowContext(dbCtx, `
+ SELECT id, username, rating
 		FROM users
 		WHERE id = $1
 	`, req.GetUserId()).Scan(
@@ -309,6 +316,7 @@ func (s *usersServer) GetUser(
 		&user.Username,
 		&user.Rating,
 	)
+	dbSpan.End()
 
 	if err != nil {
 		if errors.Is(err, sql.ErrNoRows) {

@@ -5,8 +5,10 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"go.opentelemetry.io/contrib/instrumentation/google.golang.org/grpc/otelgrpc"
 	"log"
 	"math"
+	"mini-chess/proto/telemetry"
 	"net"
 	"os"
 	"strings"
@@ -44,6 +46,7 @@ type PiezaLocal struct {
 }
 
 func main() {
+	defer telemetry.Init("game-service")()
 	instanceID = getEnv("INSTANCE_ID", "game-service-local")
 
 	dbHost := getEnv("DB_HOST", "db")
@@ -83,7 +86,7 @@ func main() {
 		log.Fatalf("[Game Service %s] Error abriendo puerto TCP %s: %v", instanceID, puerto, err)
 	}
 
-	grpcServer := grpc.NewServer()
+	grpcServer := grpc.NewServer(grpc.StatsHandler(otelgrpc.NewServerHandler()))
 
 	publisher := newGameKafkaPublisher()
 	defer publisher.close()
@@ -172,10 +175,29 @@ func (s *gameServer) GetGameState(
 		return nil, err
 	}
 
+	tx, err := conexionBaseDatos.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelRepeatableRead, ReadOnly: true})
+	if err != nil {
+		return nil, status.Errorf(codes.Internal, "Error al iniciar lectura de partida: %v", err)
+	}
+	defer tx.Rollback()
+
+	estado, err := leerEstado(ctx, tx, gameID)
+	if err != nil {
+		return nil, err
+	}
+	if err := tx.Commit(); err != nil {
+		return nil, status.Errorf(codes.Internal, "Error al completar lectura de partida: %v", err)
+	}
+	return estado, nil
+}
+
+func leerEstado(ctx context.Context, tx *sql.Tx, gameID int32) (*pb.GameState, error) {
+	ctx, span := telemetry.Database(ctx, "SELECT game state")
+	defer span.End()
 	var juegoActual pb.GameState
 	juegoActual.InstanceId = instanceID
 
-	err := conexionBaseDatos.QueryRowContext(
+	err := tx.QueryRowContext(
 		ctx,
 		"SELECT id, current_turn, status FROM games WHERE id = $1",
 		gameID,
@@ -189,7 +211,7 @@ func (s *gameServer) GetGameState(
 		return nil, convertirErrorSQL(err, fmt.Sprintf("partida %d", gameID))
 	}
 
-	filasObtenidas, err := conexionBaseDatos.QueryContext(
+	filasObtenidas, err := tx.QueryContext(
 		ctx,
 		`SELECT id, player, type, pos_x, pos_y, is_alive
 		 FROM pieces
@@ -489,11 +511,15 @@ func (s *gameServer) MakeMove(
 		return nil, status.Errorf(codes.Internal, "Error al actualizar el estado de la partida: %v", err)
 	}
 
+	estadoFinal, err := leerEstado(ctx, tx, gameID)
+	if err != nil {
+		return nil, err
+	}
 	if err := tx.Commit(); err != nil {
 		return nil, status.Errorf(codes.Internal, "Error al confirmar movimiento: %v", err)
 	}
 
-	s.publisher.publish(
+	s.publisher.publish(ctx,
 		"game.move_completed",
 		gameID,
 		fmt.Sprintf(
@@ -507,7 +533,7 @@ func (s *gameServer) MakeMove(
 		),
 	)
 
-	return s.GetGameState(ctx, &pb.GetGameRequest{GameId: gameID})
+	return estadoFinal, nil
 }
 
 // ResetGame restaura las piezas y el turno inicial dentro de una sola transacción.
@@ -590,17 +616,21 @@ func (s *gameServer) ResetGame(
 		return nil, status.Errorf(codes.Internal, "Error reinsertando piezas: %v", err)
 	}
 
+	estadoFinal, err := leerEstado(ctx, tx, gameID)
+	if err != nil {
+		return nil, err
+	}
 	if err := tx.Commit(); err != nil {
 		return nil, status.Errorf(codes.Internal, "Error al confirmar reinicio: %v", err)
 	}
 
-	s.publisher.publish(
+	s.publisher.publish(ctx,
 		"game.reset",
 		gameID,
 		"board_restored_to_initial_position",
 	)
 
-	return s.GetGameState(ctx, &pb.GetGameRequest{GameId: gameID})
+	return estadoFinal, nil
 }
 
 func posicionValida(posX string, posY int32) bool {

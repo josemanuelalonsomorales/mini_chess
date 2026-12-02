@@ -3,7 +3,11 @@ package main
 import (
 	"context"
 	"errors"
+	"go.opentelemetry.io/otel"
+	"go.opentelemetry.io/otel/propagation"
+	"go.opentelemetry.io/otel/trace"
 	"log"
+	"mini-chess/proto/telemetry"
 	"time"
 
 	"github.com/segmentio/kafka-go"
@@ -20,6 +24,30 @@ func Consume(
 	groupID string,
 	handler Handler,
 ) error {
+	return recoverBroker(ctx, topic, time.Second, func() error {
+		return consumeGroup(ctx, brokers, topic, groupID, handler)
+	})
+}
+
+// Reabre solo el lector afectado. El grupo retoma el último offset confirmado.
+func recoverBroker(ctx context.Context, topic string, delay time.Duration, consume func() error) error {
+	for ctx.Err() == nil {
+		err := consume()
+		var brokerErr kafka.Error
+		if !errors.As(err, &brokerErr) || !brokerErr.Temporary() {
+			return err
+		}
+		log.Printf("Error temporal de Kafka en %s: %v. Reconectando lector.", topic, err)
+		select {
+		case <-ctx.Done():
+			return nil
+		case <-time.After(delay):
+		}
+	}
+	return nil
+}
+
+func consumeGroup(ctx context.Context, brokers []string, topic, groupID string, handler Handler) error {
 	reader := kafka.NewReader(kafka.ReaderConfig{
 		Brokers:     brokers,
 		Topic:       topic,
@@ -56,7 +84,15 @@ func Consume(
 		)
 
 		// Procesar antes de confirmar el offset.
-		if err := processWithRetry(ctx, handler, msg, 3); err != nil {
+		headers := propagation.MapCarrier{}
+		for _, h := range msg.Headers {
+			headers.Set(h.Key, string(h.Value))
+		}
+		parent := otel.GetTextMapPropagator().Extract(ctx, headers)
+		process, span := telemetry.Messaging(parent, topic, "process", trace.SpanKindConsumer)
+		err = processWithRetry(process, handler, msg, 3)
+		telemetry.End(span, err)
+		if err != nil {
 			log.Printf(
 				"Mensaje no procesado; offset sin confirmar: %v",
 				err,

@@ -2,6 +2,7 @@ FROM golang:1.27.3-alpine AS builder
 
 WORKDIR /app
 
+COPY proto ./proto
 COPY services/events-consumer ./services/events-consumer
 
 WORKDIR /app/services/events-consumer

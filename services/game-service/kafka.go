@@ -3,7 +3,11 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"go.opentelemetry.io/otel"
+	"go.opentelemetry.io/otel/propagation"
+	"go.opentelemetry.io/otel/trace"
 	"log"
+	"mini-chess/proto/telemetry"
 	"os"
 	"strings"
 	"time"
@@ -14,6 +18,7 @@ import (
 const gamesTopic = "games.events"
 
 type gameEvent struct {
+	parent    trace.SpanContext
 	EventID   string    `json:"event_id"`
 	EventType string    `json:"event_type"`
 	GameID    int32     `json:"game_id"`
@@ -53,8 +58,9 @@ func newGameKafkaPublisher() *gameKafkaPublisher {
 	return p
 }
 
-func (p *gameKafkaPublisher) publish(eventType string, gameID int32, details string) {
+func (p *gameKafkaPublisher) publish(ctx context.Context, eventType string, gameID int32, details string) {
 	event := gameEvent{
+		parent:    trace.SpanContextFromContext(ctx),
 		EventID:   time.Now().UTC().Format("20060102T150405.000000000") + "-" + instanceID,
 		EventType: eventType,
 		GameID:    gameID,
@@ -81,14 +87,21 @@ func (p *gameKafkaPublisher) run() {
 			continue
 		}
 
+		parent := trace.ContextWithSpanContext(context.Background(), event.parent)
+		send, span := telemetry.Messaging(parent, gamesTopic, "send", trace.SpanKindProducer)
+		headers := propagation.MapCarrier{}
+		otel.GetTextMapPropagator().Inject(send, headers)
 		msg := kafka.Message{
 			Key:   []byte(event.EventID),
 			Value: payload,
 			Time:  event.CreatedAt,
 		}
 
+		for k, v := range headers {
+			msg.Headers = append(msg.Headers, kafka.Header{Key: k, Value: []byte(v)})
+		}
 		for attempt := 1; attempt <= 3; attempt++ {
-			ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+			ctx, cancel := context.WithTimeout(send, 3*time.Second)
 			err = p.writer.WriteMessages(ctx, msg)
 			cancel()
 
@@ -101,6 +114,7 @@ func (p *gameKafkaPublisher) run() {
 			time.Sleep(time.Duration(attempt) * time.Second)
 		}
 
+		telemetry.End(span, err)
 		if err != nil {
 			log.Printf("No se pudo publicar el evento %s de partida %d", event.EventType, event.GameID)
 		}
